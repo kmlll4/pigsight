@@ -6,13 +6,16 @@ Estimate camera pose from 4 pen corner points on a raw fisheye image.
 1. Load fisheye calibration (K, D) and raw image
 2. solvePnP (pinhole) for initial guess
 3. scipy.least_squares with fisheye equidistant model to refine rvec/tvec
-4. Output: raw image with points, undistorted image with points, 3D HTML
+4. Output: raw image with points, u/Users/katsuhiro/Desktop/Screenshot 2026-02-13 at 15.38.23.pngndistorted image with points, 3D visualization
 
 Usage:
   python pose_estimate.py
+  python pose_estimate.py -c corners.json
 """
 
+import argparse
 import cv2
+import json
 import math
 import numpy as np
 import os
@@ -24,16 +27,8 @@ from scipy.optimize import least_squares
 # ============================================================
 
 CALIB_XML = "/Users/katsuhiro/Workspace/sandbox/pigsight/fisheye_params.xml"
-RAW_IMAGE = "/Users/katsuhiro/Workspace/sandbox/pigsight/raw_frame.png"
+CORNERS_JSON = "corners.json"
 OUTPUT_DIR = "output_pose"
-
-# Raw fisheye image coordinates [TL, TR, BL, BR]
-RAW_POINTS = np.array([
-    [938,  1548],   # TL
-    [928,   770],   # TR
-    [1906,  1420],   # BL
-    [1864,   770],   # BR
-], dtype=np.float64)
 
 # Pen: 3m x 4m
 # World coords: TL = origin, X = TL->TR (3m), Y = TL->BL (4m)
@@ -63,6 +58,18 @@ def load_calibration(xml_path):
     h = int(fs.getNode("image_height").real())
     fs.release()
     return K, D, w, h
+
+
+def load_corners(json_path):
+    """Load corner points from JSON file saved by select_corners.py"""
+    with open(json_path, "r") as f:
+        data = json.load(f)
+
+    # Extract raw_points_array in order: TL, TR, BL, BR
+    raw_points = np.array(data["raw_points_array"], dtype=np.float64)
+    image_path = data.get("image", None)
+
+    return raw_points, image_path
 
 
 # ============================================================
@@ -149,13 +156,13 @@ def draw_points(img, detected, reprojected, labels):
         cv2.line(img, (dx, dy), (px, py), (0, 0, 255), 1)
 
 
-def save_images(raw_img, K, D, cal_w, cal_h, raw_pts, projected):
+def save_images(raw_img, K, D, cal_w, cal_h, raw_pts, projected, output_dir):
     """Save raw image and undistorted image, both with overlay points."""
     # --- Raw image with points ---
     vis_raw = raw_img.copy()
     draw_points(vis_raw, raw_pts, projected, LABELS)
-    cv2.imwrite(os.path.join(OUTPUT_DIR, "raw_with_points.png"), vis_raw)
-    print(f"[INFO] Saved: {OUTPUT_DIR}/raw_with_points.png")
+    cv2.imwrite(os.path.join(output_dir, "raw_with_points.png"), vis_raw)
+    print(f"[INFO] Saved: {output_dir}/raw_with_points.png")
 
     # --- Undistorted image with points ---
     img_undist = cv2.fisheye.undistortImage(
@@ -171,108 +178,176 @@ def save_images(raw_img, K, D, cal_w, cal_h, raw_pts, projected):
 
     vis_undist = img_undist.copy()
     draw_points(vis_undist, pts_undist, proj_undist, LABELS)
-    cv2.imwrite(os.path.join(OUTPUT_DIR, "undistorted_with_points.png"), vis_undist)
-    print(f"[INFO] Saved: {OUTPUT_DIR}/undistorted_with_points.png")
+    cv2.imwrite(os.path.join(output_dir, "undistorted_with_points.png"), vis_undist)
+    print(f"[INFO] Saved: {output_dir}/undistorted_with_points.png")
 
 
 # ============================================================
-# 3D visualization (Plotly HTML)
+# 3D visualization with matplotlib
 # ============================================================
 
-def save_3d_html(camera_pos, roll, pitch, yaw, tilt, optical_axis):
+def visualize_3d(camera_pos, roll, pitch, yaw, tilt, optical_axis, output_dir):
+    """3D visualization using matplotlib with text labels"""
+    import matplotlib.pyplot as plt
+    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
+
     cam_x, cam_y, cam_z = camera_pos
+
+    fig = plt.figure(figsize=(16, 12))
+    ax = fig.add_subplot(111, projection='3d')
+
+    # 1. Pen floor (filled polygon) - SWAP X and Y for correct display
+    pen_y = [0, PEN_W, PEN_W, 0, 0]  # Y-axis: left-right (3m)
+    pen_x = [0, 0, PEN_D, PEN_D, 0]  # X-axis: front-back (4m)
+    pen_z = [0, 0, 0, 0, 0]
+    ax.plot(pen_x, pen_y, pen_z, 'g-', linewidth=3, label='Pen floor')
+
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    verts = [[(0, 0, 0), (0, PEN_W, 0), (PEN_D, PEN_W, 0), (PEN_D, 0, 0)]]
+    poly = Poly3DCollection(verts, alpha=0.2, facecolor='green', edgecolor='green')
+    ax.add_collection3d(poly)
+
+    # 2. Grid on floor - SWAPPED
+    for x in np.arange(0, PEN_D + 0.5, 0.5):
+        ax.plot([x, x], [0, PEN_W], [0, 0], 'gray', linewidth=0.5, alpha=0.3)
+    for y in np.arange(0, PEN_W + 0.5, 0.5):
+        ax.plot([0, PEN_D], [y, y], [0, 0], 'gray', linewidth=0.5, alpha=0.3)
+
+    # 3. Corner points with LARGE TEXT LABELS - SWAPPED X and Y
+    # Original: TL(0,0) TR(3,0) BL(0,4) BR(3,4) where X=left-right, Y=front-back
+    # Display: TL(0,0) TR(0,3) BL(4,0) BR(4,3) where X=front-back, Y=left-right
+    corners = [(0, 0, 0), (0, PEN_W, 0), (PEN_D, 0, 0), (PEN_D, PEN_W, 0)]
+    colors = ['yellow', 'red', 'blue', 'magenta']
+    labels = ['TL', 'TR', 'BL', 'BR']
+
+    for (x, y, z), col, lbl in zip(corners, colors, labels):
+        # Large marker
+        ax.scatter(x, y, z, c=col, s=500, marker='o', edgecolors='black',
+                   linewidths=3, zorder=10)
+        # LARGE TEXT LABEL
+        ax.text(x, y, z + 0.25, lbl, fontsize=18, fontweight='bold',
+                ha='center', va='bottom', color=col,
+                bbox=dict(boxstyle='round,pad=0.3', facecolor='white',
+                         edgecolor=col, linewidth=2))
+
+    # 4. Camera position - SWAPPED
+    ax.scatter(cam_y, cam_x, cam_z, c='orangered', s=600, marker='D',
+               edgecolors='black', linewidths=3, label='Camera', zorder=10)
+    ax.text(cam_y, cam_x, cam_z + 0.3, 'CAMERA', fontsize=16, fontweight='bold',
+            ha='center', va='bottom', color='orangered',
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='white',
+                     edgecolor='orangered', linewidth=2))
+
+    # 5. Camera orientation axes (RGB = XYZ) - Show Roll/Pitch/Yaw
+    # Build rotation matrix from Roll, Pitch, Yaw
+    roll_rad = np.radians(roll)
+    pitch_rad = np.radians(pitch)
+    yaw_rad = np.radians(yaw)
+
+    # Rotation matrices
+    Rx = np.array([[1, 0, 0],
+                   [0, np.cos(roll_rad), -np.sin(roll_rad)],
+                   [0, np.sin(roll_rad), np.cos(roll_rad)]])
+    Ry = np.array([[np.cos(pitch_rad), 0, np.sin(pitch_rad)],
+                   [0, 1, 0],
+                   [-np.sin(pitch_rad), 0, np.cos(pitch_rad)]])
+    Rz = np.array([[np.cos(yaw_rad), -np.sin(yaw_rad), 0],
+                   [np.sin(yaw_rad), np.cos(yaw_rad), 0],
+                   [0, 0, 1]])
+
+    # Combined rotation: R = Rz * Ry * Rx
+    R = Rz @ Ry @ Rx
+
+    # Camera axes in world coordinates (columns of R)
+    cam_x_axis = R[:, 0]  # Red axis
+    cam_y_axis = R[:, 1]  # Green axis
+    cam_z_axis = R[:, 2]  # Blue axis (optical axis direction)
+
+    # Draw camera orientation axes - SWAPPED for display
+    axis_length = 1.0  # 1 meter arrows
+
+    # X-axis (Red)
+    x_end = np.array([cam_x, cam_y, cam_z]) + cam_x_axis * axis_length
+    ax.plot([cam_y, x_end[1]], [cam_x, x_end[0]], [cam_z, x_end[2]],
+            'red', linewidth=4, label='Cam X-axis')
+
+    # Y-axis (Green)
+    y_end = np.array([cam_x, cam_y, cam_z]) + cam_y_axis * axis_length
+    ax.plot([cam_y, y_end[1]], [cam_x, y_end[0]], [cam_z, y_end[2]],
+            'lime', linewidth=4, label='Cam Y-axis')
+
+    # Z-axis (Blue) - should align with optical axis
+    z_end = np.array([cam_x, cam_y, cam_z]) + cam_z_axis * axis_length
+    ax.plot([cam_y, z_end[1]], [cam_x, z_end[0]], [cam_z, z_end[2]],
+            'blue', linewidth=4, label='Cam Z-axis (optical)')
+
+    # 6. Optical axis reference (lighter) - SWAPPED
     opt_dir = optical_axis / np.linalg.norm(optical_axis)
-    opt_plot = np.array([opt_dir[0], opt_dir[1], -abs(opt_dir[2])])
-    end = np.array([cam_x, cam_y, cam_z]) + opt_plot * cam_z * 0.8
+    opt_end = np.array([cam_x, cam_y, cam_z]) + opt_dir * min(cam_z * 0.8, 2.0)
+    ax.plot([cam_y, opt_end[1]], [cam_x, opt_end[0]], [cam_z, opt_end[2]],
+            'orange', linewidth=2, linestyle='--', alpha=0.5)
 
-    html = f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8">
-<title>Camera Pose 3D</title>
-<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
-<style>
-  body {{ margin:0; background:#0a0a0f; color:#ccc; font-family:monospace; }}
-  #plot {{ width:100vw; height:100vh; }}
-  #info {{ position:absolute; top:16px; left:16px; background:rgba(10,10,15,0.9);
-           border:1px solid #ff6b35; border-radius:8px; padding:12px 16px;
-           font-size:13px; line-height:1.6; z-index:10; }}
-  #info b {{ color:#ff6b35; }}
-</style>
-</head><body>
-<div id="info">
-  <b>Camera Pose</b><br>
-  X: {cam_x:+.3f} m &nbsp; Y: {cam_y:+.3f} m &nbsp; H: {cam_z:.3f} m<br>
-  Roll: {roll:+.2f}&deg; &nbsp; Pitch: {pitch:+.2f}&deg; &nbsp; Yaw: {yaw:+.2f}&deg;<br>
-  Tilt: {tilt:.2f}&deg; from vertical
-</div>
-<div id="plot"></div>
-<script>
-const W={PEN_W}, D={PEN_D};
-const cam=[{cam_x},{cam_y},{cam_z}];
-const optEnd=[{end[0]:.4f},{end[1]:.4f},{end[2]:.4f}];
-const data = [
-  {{type:'mesh3d', x:[0,W,W,0], y:[0,0,D,D], z:[0,0,0,0],
-    i:[0,0], j:[1,2], k:[2,3], color:'#2a5a3a', opacity:0.4,
-    hoverinfo:'skip', name:'Pen floor'}},
-  {{type:'scatter3d', mode:'lines',
-    x:[0,W,W,0,0], y:[0,0,D,D,0], z:[0,0,0,0,0],
-    line:{{color:'#55cc77',width:5}}, hoverinfo:'skip', showlegend:false}},
-  {{type:'scatter3d', mode:'lines', x:[0,W], y:[0,0], z:[0.01,0.01],
-    line:{{color:'#ff6666',width:8}}, name:'TL-TR ('+W+'m)', hoverinfo:'skip'}},
-  {{type:'scatter3d', mode:'lines', x:[0,W], y:[D,D], z:[0.01,0.01],
-    line:{{color:'#6688ff',width:8}}, name:'BL-BR ('+W+'m)', hoverinfo:'skip'}},
-  {{type:'scatter3d', mode:'markers+text',
-    x:[0,W,0,W], y:[0,0,D,D], z:[0,0,0,0],
-    marker:{{size:8, color:['#ffcc00','#ff6666','#6688ff','#cc66ff']}},
-    text:['TL','TR','BL','BR'], textposition:'top center',
-    textfont:{{size:13, color:['#ffcc00','#ff6666','#6688ff','#cc66ff'], family:'monospace'}},
-    hovertemplate:'%{{text}}<br>(X:%{{x}}m, Y:%{{y}}m)<extra></extra>',
-    showlegend:false}},
-  {{type:'scatter3d', mode:'text',
-    x:[W/2, W/2, -0.3, W+0.3], y:[-0.35, D+0.35, D/2, D/2], z:[0,0,0,0],
-    text:[W+'m', W+'m', D+'m', D+'m'], textfont:{{size:11, color:'#888'}},
-    hoverinfo:'skip', showlegend:false}},
-  {{type:'scatter3d', mode:'markers+text',
-    x:[cam[0]], y:[cam[1]], z:[cam[2]],
-    marker:{{size:10, color:'#ff4422', symbol:'diamond'}},
-    text:['Camera (h={cam_z:.2f}m)'], textposition:'top center',
-    textfont:{{size:13, color:'#ff6b35', family:'monospace'}},
-    hovertemplate:'Camera<br>X:%{{x:.3f}}m Y:%{{y:.3f}}m H:%{{z:.3f}}m<extra></extra>',
-    name:'Camera'}},
-  {{type:'scatter3d', mode:'lines',
-    x:[cam[0],optEnd[0]], y:[cam[1],optEnd[1]], z:[cam[2],optEnd[2]],
-    line:{{color:'#ff6b35', width:4, dash:'dash'}}, name:'Optical axis', hoverinfo:'skip'}},
-  {{type:'scatter3d', mode:'lines',
-    x:[cam[0],cam[0]], y:[cam[1],cam[1]], z:[0,cam[2]],
-    line:{{color:'#666688', width:2, dash:'dot'}}, name:'Vertical', hoverinfo:'skip'}},
-  {{type:'scatter3d', mode:'markers',
-    x:[cam[0]], y:[cam[1]], z:[0],
-    marker:{{size:8, color:'rgba(0,0,0,0)', line:{{color:'#ff6b35',width:2}}}},
-    hovertemplate:'Ground proj<br>X:%{{x:.3f}}m Y:%{{y:.3f}}m<extra></extra>',
-    showlegend:false}}
-];
-const layout = {{
-  scene: {{
-    xaxis: {{title:'X (m)', color:'#ff4444', gridcolor:'#222',
-             range:[{-PEN_W*0.3:.1f},{PEN_W*1.3:.1f}]}},
-    yaxis: {{title:'Y (m)', color:'#4488ff', gridcolor:'#222',
-             range:[{PEN_D*1.3:.1f},{-PEN_D*0.3:.1f}], autorange:false}},
-    zaxis: {{title:'Z (m)', color:'#44ff44', gridcolor:'#222',
-             range:[0,{cam_z*1.4:.1f}]}},
-    bgcolor:'#0a0a0f',
-    camera: {{eye:{{x:1.5,y:-1.8,z:1.2}}, up:{{x:0,y:0,z:1}}}},
-    aspectmode:'data'
-  }},
-  paper_bgcolor:'#0a0a0f', font:{{color:'#aaa'}},
-  legend:{{x:1,y:0.95, bgcolor:'rgba(10,10,15,0.8)', bordercolor:'#333', font:{{size:11}}}},
-  margin:{{l:0,r:0,t:0,b:0}}
-}};
-Plotly.newPlot('plot', data, layout, {{responsive:true}});
-</script></body></html>"""
+    # 7. Vertical line - SWAPPED
+    ax.plot([cam_y, cam_y], [cam_x, cam_x], [0, cam_z],
+            'gray', linewidth=2, linestyle=':', alpha=0.6, label='Vertical')
 
-    path = os.path.join(OUTPUT_DIR, "camera_pose_3d.html")
-    with open(path, "w") as f:
-        f.write(html)
-    print(f"[INFO] Saved: {path}")
+    # 8. Ground projection - SWAPPED
+    ax.scatter(cam_y, cam_x, 0, c='orangered', s=200, marker='o',
+               edgecolors='black', linewidths=2, alpha=0.4)
+
+    # 9. Axes labels and limits
+    ax.set_xlabel('X (m)', fontsize=14, fontweight='bold')
+    ax.set_ylabel('Y (m)', fontsize=14, fontweight='bold')
+    ax.set_zlabel('Z (m)', fontsize=14, fontweight='bold')
+
+    ax.set_xlim(-PEN_D*0.3, PEN_D*1.3)
+    ax.set_ylim(-PEN_W*0.3, PEN_W*1.3)
+    ax.set_zlim(0, cam_z*1.5)
+
+    # 10. Title with all info
+    title = (f'Camera Pose 3D Visualization\n'
+             f'Position: ({cam_x:+.2f}, {cam_y:+.2f}, {cam_z:.2f})m | '
+             f'Roll: {roll:+.1f}° Pitch: {pitch:+.1f}° Yaw: {yaw:+.1f}° | '
+             f'Tilt: {tilt:.1f}°')
+    ax.set_title(title, fontsize=14, fontweight='bold', pad=20)
+
+    # 11. View angle (looking from above-right-front)
+    # elev=30 (30° above horizon), azim=225 (viewing from -X,-Y direction)
+    ax.view_init(elev=30, azim=225)
+    ax.legend(loc='upper right', fontsize=11)
+    ax.grid(True, alpha=0.3)
+
+    # Add coordinate system info
+    info_text = (f"Pen Floor (X-Y plane, Z=up):\n"
+                 f"TL (Yellow) = (0,0,0)\n"
+                 f"TR (Red) = (0,{PEN_W:.0f},0) +Y\n"
+                 f"BL (Blue) = ({PEN_D:.0f},0,0) +X\n"
+                 f"BR (Magenta) = ({PEN_D:.0f},{PEN_W:.0f},0)")
+    ax.text2D(0.02, 0.98, info_text, transform=ax.transAxes,
+              fontsize=11, verticalalignment='top', fontweight='bold',
+              bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.9))
+
+    plt.tight_layout()
+
+    # Print info
+    print(f"\n{'='*70}")
+    print("3D VISUALIZATION (matplotlib)")
+    print(f"{'='*70}")
+    print(f"\nCorner Positions:")
+    print(f"  TL (0, 0) = Yellow (origin)")
+    print(f"  TR ({PEN_W:.1f}, 0) = Red")
+    print(f"  BL (0, {PEN_D:.1f}) = Blue")
+    print(f"  BR ({PEN_W:.1f}, {PEN_D:.1f}) = Magenta")
+    print(f"\nCamera Position: ({cam_x:+.3f}, {cam_y:+.3f}, {cam_z:.3f})m")
+    print(f"Orientation: Roll={roll:+.1f}° Pitch={pitch:+.1f}° Yaw={yaw:+.1f}° Tilt={tilt:.1f}°")
+    print(f"{'='*70}\n")
+
+    # Save the figure
+    output_path = os.path.join(output_dir, "camera_pose_3d.png")
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    print(f"[INFO] Saved: {output_path}")
+
+    plt.show()
 
 
 # ============================================================
@@ -280,10 +355,17 @@ Plotly.newPlot('plot', data, layout, {{responsive:true}});
 # ============================================================
 
 def main():
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    parser = argparse.ArgumentParser(description="Estimate camera pose from corner points")
+    parser.add_argument("-c", "--corners", default=CORNERS_JSON, help="Corner points JSON file")
+    parser.add_argument("--calib", default=CALIB_XML, help="Calibration XML file")
+    parser.add_argument("-o", "--output", default=OUTPUT_DIR, help="Output directory")
+    args = parser.parse_args()
+
+    output_dir = args.output
+    os.makedirs(output_dir, exist_ok=True)
 
     # 1. Load calibration
-    K, D, cal_w, cal_h = load_calibration(CALIB_XML)
+    K, D, cal_w, cal_h = load_calibration(args.calib)
     print("=" * 60)
     print("Camera Calibration")
     print("=" * 60)
@@ -291,18 +373,32 @@ def main():
     print(f"  fx={K[0,0]:.4f}  fy={K[1,1]:.4f}  cx={K[0,2]:.4f}  cy={K[1,2]:.4f}")
     print(f"  D={D.flatten()}")
 
-    # 2. Load image
-    img_raw = cv2.imread(RAW_IMAGE)
+    # 2. Load corner points from JSON
+    if not os.path.exists(args.corners):
+        print(f"[ERROR] Cannot find: {args.corners}", file=sys.stderr)
+        print(f"[INFO] Run select_corners.py first to generate the corners file.", file=sys.stderr)
+        sys.exit(1)
+
+    raw_points, image_path = load_corners(args.corners)
+    print(f"\n[INFO] Loaded corners from: {args.corners}")
+
+    # 3. Load image
+    if image_path and os.path.exists(image_path):
+        img_raw = cv2.imread(image_path)
+    else:
+        print(f"[WARN] Image path from JSON not found, trying default...")
+        img_raw = None
+
     if img_raw is None:
-        print(f"[ERROR] Cannot read: {RAW_IMAGE}", file=sys.stderr)
+        print(f"[ERROR] Cannot read image", file=sys.stderr)
         sys.exit(1)
 
     print(f"\n[INFO] Raw fisheye points:")
     for i, lb in enumerate(LABELS):
-        print(f"  {lb}: ({RAW_POINTS[i,0]:.0f}, {RAW_POINTS[i,1]:.0f})")
+        print(f"  {lb}: ({raw_points[i,0]:.0f}, {raw_points[i,1]:.0f})")
 
-    # 3. Estimate pose
-    rvec, tvec = estimate_pose(WORLD_POINTS, RAW_POINTS, K, D)
+    # 4. Estimate pose
+    rvec, tvec = estimate_pose(WORLD_POINTS, raw_points, K, D)
 
     # 4. Extract camera position and orientation
     R, _ = cv2.Rodrigues(rvec.reshape(3, 1))
@@ -325,7 +421,7 @@ def main():
 
     # 5. Reprojection error
     projected = fisheye_project(WORLD_POINTS, rvec, tvec, K, D)
-    errors = np.linalg.norm(RAW_POINTS - projected, axis=1)
+    errors = np.linalg.norm(raw_points - projected, axis=1)
 
     # 6. Print results
     print(f"\n{'='*60}")
@@ -343,15 +439,15 @@ def main():
     print(f"\nReprojection Error (raw fisheye px)")
     for i, lb in enumerate(LABELS):
         print(f"  {lb}: {errors[i]:.2f} px  "
-              f"(raw: {RAW_POINTS[i,0]:.0f},{RAW_POINTS[i,1]:.0f}"
+              f"(raw: {raw_points[i,0]:.0f},{raw_points[i,1]:.0f}"
               f" -> proj: {projected[i,0]:.1f},{projected[i,1]:.1f})")
     print(f"  Mean: {np.mean(errors):.2f} px")
 
     # 7. Save images (raw + undistorted with overlay)
-    save_images(img_raw, K, D, cal_w, cal_h, RAW_POINTS, projected)
+    save_images(img_raw, K, D, cal_w, cal_h, raw_points, projected, output_dir)
 
-    # 8. Save 3D visualization
-    save_3d_html(camera_pos, roll, pitch, yaw, tilt, optical_axis)
+    # 8. 3D visualization
+    visualize_3d(camera_pos, roll, pitch, yaw, tilt, optical_axis, output_dir)
 
 
 if __name__ == "__main__":

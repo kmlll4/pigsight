@@ -6,10 +6,12 @@ authors = [
     {name = "kmlll4",email = "develop@kmworks-lll4.com"}
 ]
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "opencv-python (>=4.13.0.92,<5.0.0.0)",
-    "scipy (>=1.17.0,<2.0.0)"
+    "scipy (>=1.17.0,<2.0.0)",
+    "matplotlib (>=3.10.8,<4.0.0)",
+    "open3d (>=0.18.0,<0.20.0)"
 ]
 
 [tool.poetry]

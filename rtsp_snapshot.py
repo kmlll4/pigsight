@@ -11,9 +11,11 @@ Usage:
 
 import argparse
 import cv2
+import json
 import os
 import sys
 import time
+from datetime import datetime
 
 # ============================================================
 # Default settings
@@ -88,8 +90,26 @@ def main():
         print("[ERROR] All capture attempts failed.", file=sys.stderr)
         sys.exit(1)
 
+    # Save image
+    h, w = frame.shape[:2]
     cv2.imwrite(args.output, frame)
     print(f"[INFO] Saved: {args.output}")
+
+    # Save metadata JSON
+    safe_url = args.url.split("@")[-1] if "@" in args.url else args.url
+    json_path = os.path.splitext(args.output)[0] + ".json"
+
+    metadata = {
+        "image": args.output,
+        "image_size": [w, h],
+        "timestamp": datetime.now().isoformat(),
+        "rtsp_url": safe_url
+    }
+
+    with open(json_path, "w") as f:
+        json.dump(metadata, f, indent=2)
+
+    print(f"[INFO] Saved metadata: {json_path}")
 
 
 if __name__ == "__main__":

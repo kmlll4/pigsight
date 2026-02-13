@@ -15,6 +15,7 @@ env/
 # Project specific outputs
 output_pose/
 raw_frame.png
+raw_frame.json
 corners.json
 
 # IDE
