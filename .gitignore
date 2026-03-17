@@ -30,3 +30,7 @@ corners.json
 
 # Poetry
 poetry.lock
+
+.claude/
+output/
+data/

@@ -21,8 +21,8 @@ from datetime import datetime
 # Default settings
 # ============================================================
 
-RTSP_URL = "rtsp://admin:Butabuta-1129@172.21.2.101:554/stream1"
-OUTPUT_PATH = "raw_frame.png"
+RTSP_URL = "rtsp://admin:Butabuta-1129@172.21.1.135:554/stream1"
+OUTPUT_DIR = "output/snapshots"
 MAX_RETRIES = 3
 RETRY_DELAY = 2
 SKIP_FRAMES = 5  # discard buffered frames to get the latest
@@ -75,14 +75,11 @@ def capture(rtsp_url, max_retries, retry_delay, skip_frames):
 def main():
     parser = argparse.ArgumentParser(description="Capture a single frame from RTSP")
     parser.add_argument("--url", default=RTSP_URL, help="RTSP URL")
-    parser.add_argument("-o", "--output", default=OUTPUT_PATH, help="Output file path")
+    parser.add_argument("-o", "--output", default=None, help="Output file path (default: auto-generated with timestamp)")
     parser.add_argument("--retries", type=int, default=MAX_RETRIES, help="Max retries")
     args = parser.parse_args()
 
-    # Ensure output directory exists
-    out_dir = os.path.dirname(args.output)
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     frame = capture(args.url, args.retries, RETRY_DELAY, SKIP_FRAMES)
 
@@ -92,15 +89,20 @@ def main():
 
     # Save image
     h, w = frame.shape[:2]
-    cv2.imwrite(args.output, frame)
-    print(f"[INFO] Saved: {args.output}")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_path = args.output or os.path.join(OUTPUT_DIR, f"snapshot_{timestamp}.png")
+    out_dir = os.path.dirname(output_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    cv2.imwrite(output_path, frame)
+    print(f"[INFO] Saved: {output_path}")
 
     # Save metadata JSON
     safe_url = args.url.split("@")[-1] if "@" in args.url else args.url
-    json_path = os.path.splitext(args.output)[0] + ".json"
+    json_path = os.path.splitext(output_path)[0] + ".json"
 
     metadata = {
-        "image": args.output,
+        "image": output_path,
         "image_size": [w, h],
         "timestamp": datetime.now().isoformat(),
         "rtsp_url": safe_url
@@ -109,7 +111,7 @@ def main():
     with open(json_path, "w") as f:
         json.dump(metadata, f, indent=2)
 
-    print(f"[INFO] Saved metadata: {json_path}")
+    print(f"[INFO] Saved: {json_path}")
 
 
 if __name__ == "__main__":
