@@ -22,6 +22,7 @@ INT_COLS = {
     "bottom_left_x", "bottom_left_y", "bottom_right_x", "bottom_right_y",
     "top_edge_distance_mm", "left_edge_distance_mm",
     "area_margin_mm", "t_margin_mm", "b_margin_mm", "l_margin_mm", "r_margin_mm",
+    "channel",
 }
 
 
@@ -76,6 +77,7 @@ def fetch_cameras(ssh_host):
         SELECT
             c.id AS camera_id,
             c.name AS camera_name,
+            c.nvr_ip, c.channel,
             cc.rotation_degree,
             cc.top_left_x, cc.top_left_y,
             cc.top_right_x, cc.top_right_y,
@@ -98,6 +100,7 @@ def fetch_calibrations(ssh_host):
         SELECT
             c.id AS camera_id,
             c.name AS camera_name,
+            c.nvr_ip, c.channel,
             cc.rotation_degree,
             cc.top_left_x, cc.top_left_y,
             cc.top_right_x, cc.top_right_y,
